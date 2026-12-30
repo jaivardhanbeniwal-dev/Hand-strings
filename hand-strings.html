@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hand strings</title>
+<style>
+html,body{margin:0;height:100%;background:#14213d;color:#f5efe0;font-family:Georgia,serif;overflow:hidden}
+canvas{width:100%;height:100%;object-fit:contain;display:block}
+#ui{position:fixed;left:0;right:0;bottom:0;padding:16px;text-align:center;background:#14213dcc}
+button{font:inherit;padding:10px 22px;border:0;border-radius:4px;background:#fca311;color:#14213d;cursor:pointer}
+</style>
+</head>
+<body>
+<canvas id="c" width="1280" height="720"></canvas>
+<video id="v" playsinline muted hidden></video>
+<div id="ui"><p id="msg">Show both hands to stretch strings between your fingers. Move one index fingertip across a string to pluck it.</p><button id="go">Start camera</button></div>
+<script type="module">
+const c=document.getElementById('c'),g=c.getContext('2d'),v=document.getElementById('v'),msg=document.getElementById('msg'),go=document.getElementById('go');
+const tips=[4,8,12,16,20],notes=[261.63,293.66,329.63,392,440],colors=['#fca311','#ff6b6b','#4ecdc4','#a78bfa','#f5efe0'];
+const wob=[0,0,0,0,0],prev={},last=[0,0,0,0,0];
+let ac,det,seen=-1;
+
+function pluck(i){
+  const n=performance.now();
+  if(n-last[i]<180)return;
+  last[i]=n;wob[i]=1;
+  // Karplus-Strong plucked string
+  const sr=ac.sampleRate,len=sr*1.5|0,p=Math.round(sr/notes[i]),b=ac.createBuffer(1,len,sr),d=b.getChannelData(0);
+  for(let k=0;k<len;k++)d[k]=k<p?Math.random()*2-1:(d[k-p]+d[k-p+1])*0.498;
+  const s=ac.createBufferSource(),a=ac.createGain();
+  a.gain.value=0.4;s.buffer=b;s.connect(a).connect(ac.destination);s.start();
+}
+const side=(a,b,p)=>(b.x-a.x)*(p.y-a.y)-(b.y-a.y)*(p.x-a.x);
+const crosses=(p,q,a,b)=>side(a,b,p)*side(a,b,q)<0&&side(p,q,a)*side(p,q,b)<0;
+
+function frame(){
+  requestAnimationFrame(frame);
+  if(v.currentTime===seen)return;
+  seen=v.currentTime;
+  const res=det.detectForVideo(v,performance.now());
+  const W=c.width,H=c.height;
+  g.save();g.translate(W,0);g.scale(-1,1);g.drawImage(v,0,0,W,H);g.restore();
+  const hands=res.landmarks.map(h=>h.map(p=>({x:(1-p.x)*W,y:p.y*H}))).sort((a,b)=>a[0].x-b[0].x);
+  hands.forEach(h=>h.forEach(p=>{g.fillStyle='#f5efe0';g.beginPath();g.arc(p.x,p.y,4,0,7);g.fill();}));
+  if(hands.length<2){for(const k in prev)delete prev[k];return;}
+  const [L,R]=hands;
+  tips.forEach((t,i)=>{
+    const a=L[t],b=R[t],amp=wob[i]*22*Math.sin(performance.now()/18);
+    g.strokeStyle=colors[i];g.lineWidth=3+wob[i]*4;
+    g.beginPath();g.moveTo(a.x,a.y);g.quadraticCurveTo((a.x+b.x)/2,(a.y+b.y)/2+amp,b.x,b.y);g.stroke();
+    wob[i]*=0.92;
+  });
+  [L,R].forEach((h,j)=>{
+    const p=h[8];
+    if(prev[j])tips.forEach((t,i)=>{if(t!==8&&crosses(prev[j],p,L[t],R[t]))pluck(i);});
+    prev[j]=p;
+  });
+}
+
+go.onclick=async()=>{
+  go.disabled=true;msg.textContent='Loading hand tracking…';
+  try{
+    ac=new AudioContext();
+    const base='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+    const {HandLandmarker,FilesetResolver}=await import(base+'/vision_bundle.mjs');
+    det=await HandLandmarker.createFromOptions(await FilesetResolver.forVisionTasks(base+'/wasm'),{
+      baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'},
+      runningMode:'VIDEO',numHands:2});
+    v.srcObject=await navigator.mediaDevices.getUserMedia({video:{width:1280,height:720}});
+    await v.play();
+    c.width=v.videoWidth;c.height=v.videoHeight;
+    go.hidden=true;msg.textContent='Sweep an index fingertip across the strings to play.';
+    frame();
+  }catch(e){
+    go.disabled=false;msg.textContent='Could not start: '+e.message+'. Open this file in Chrome, allow the camera and check your internet.';
+  }
+};
+</script>
+</body>
+</html>
